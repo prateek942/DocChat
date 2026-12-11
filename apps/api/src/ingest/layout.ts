@@ -1,0 +1,106 @@
+// Turns positioned PDF text items into text paragraphs and markdown tables.
+// Pure function: no pdfjs import, so it is unit-testable.
+import type { Block, Item } from './types.ts';
+
+type Cell = { x: number; x2: number; text: string };
+type Line = { y: number; h: number; cells: Cell[] };
+
+const median = (a: number[]) => {
+  if (!a.length) return 0;
+  const s = [...a].sort((p, q) => p - q);
+  return s[Math.floor(s.length / 2)];
+};
+
+export function buildLines(items: Item[]): Line[] {
+  const its = items.filter((i) => i.str.trim().length > 0);
+  if (!its.length) return [];
+  const charW = median(its.filter((i) => i.str.length > 0 && i.w > 0).map((i) => i.w / i.str.length)) || 5;
+  const h = median(its.map((i) => i.h)) || 10;
+  // group by baseline
+  const sorted = [...its].sort((a, b) => b.y - a.y || a.x - b.x);
+  const rows: Item[][] = [];
+  for (const it of sorted) {
+    const row = rows[rows.length - 1];
+    if (row && Math.abs(row[0].y - it.y) <= h * 0.4) row.push(it);
+    else rows.push([it]);
+  }
+  const gap = charW * 1.6; // wider than a word space, narrower than a column gutter
+  return rows.map((row) => {
+    row.sort((a, b) => a.x - b.x);
+    const cells: Cell[] = [];
+    for (const it of row) {
+      const last = cells[cells.length - 1];
+      if (last && it.x - last.x2 <= gap) {
+        const needSpace = it.x - last.x2 > charW * 0.2 && !last.text.endsWith(' ') && !it.str.startsWith(' ');
+        last.text += (needSpace ? ' ' : '') + it.str;
+        last.x2 = Math.max(last.x2, it.x + it.w);
+      } else cells.push({ x: it.x, x2: it.x + it.w, text: it.str });
+    }
+    for (const c of cells) c.text = c.text.replace(/\s+/g, ' ').trim();
+    return { y: row[0].y, h: Math.max(...row.map((r) => r.h)), cells: cells.filter((c) => c.text) };
+  });
+}
+
+// Column ranges = union of cell x-intervals across the rows of a table run.
+function columnRanges(rows: Line[]): Array<[number, number]> {
+  const iv = rows.flatMap((r) => r.cells.map((c) => [c.x, c.x2] as [number, number])).sort((a, b) => a[0] - b[0]);
+  const cols: Array<[number, number]> = [];
+  for (const [a, b] of iv) {
+    const last = cols[cols.length - 1];
+    if (last && a <= last[1]) last[1] = Math.max(last[1], b);
+    else cols.push([a, b]);
+  }
+  return cols;
+}
+
+function renderTable(rows: Line[]): string {
+  const cols = columnRanges(rows);
+  const maxCells = Math.max(...rows.map((r) => r.cells.length));
+  let grid: string[][];
+  if (cols.length >= 2 && cols.length <= maxCells + 2) {
+    grid = rows.map((r) => {
+      const out = Array<string>(cols.length).fill('');
+      for (const c of r.cells) {
+        const mid = (c.x + c.x2) / 2;
+        let idx = cols.findIndex(([a, b]) => mid >= a && mid <= b);
+        if (idx < 0) idx = 0;
+        out[idx] = out[idx] ? `${out[idx]} ${c.text}` : c.text;
+      }
+      return out;
+    });
+  } else grid = rows.map((r) => r.cells.map((c) => c.text)); // fallback: unaligned
+  const w = Math.max(...grid.map((g) => g.length));
+  const fmt = (g: string[]) => `| ${[...g, ...Array(w - g.length).fill('')].map((s) => s.replace(/\|/g, '/')).join(' | ')} |`;
+  return [fmt(grid[0]), `| ${Array(w).fill('---').join(' | ')} |`, ...grid.slice(1).map(fmt)].join('\n');
+}
+
+export function itemsToBlocks(items: Item[]): Block[] {
+  const lines = buildLines(items).filter((l) => l.cells.length);
+  if (!lines.length) return [];
+  const spacing = median(lines.slice(1).map((l, i) => lines[i].y - l.y).filter((d) => d > 0)) || 12;
+  const blocks: Block[] = [];
+  let para: string[] = [];
+  const flush = () => {
+    if (para.length) blocks.push({ kind: 'text', text: para.join(' ').replace(/\s+/g, ' ').trim() });
+    para = [];
+  };
+  let i = 0;
+  while (i < lines.length) {
+    if (lines[i].cells.length >= 2) {
+      let j = i;
+      while (j < lines.length && lines[j].cells.length >= 2) j++;
+      if (j - i >= 2) {
+        flush();
+        blocks.push({ kind: 'table', text: renderTable(lines.slice(i, j)) });
+        i = j;
+        continue;
+      }
+    }
+    const prev = lines[i - 1];
+    if (prev && prev.y - lines[i].y > spacing * 1.6) flush();
+    para.push(lines[i].cells.map((c) => c.text).join(' '));
+    i++;
+  }
+  flush();
+  return blocks.filter((b) => b.text.length > 0);
+}

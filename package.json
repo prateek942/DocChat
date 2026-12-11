@@ -1,0 +1,13 @@
+{
+  "name": "docchat",
+  "private": true,
+  "engines": { "node": ">=22.13" },
+  "workspaces": ["apps/api", "apps/web"],
+  "scripts": {
+    "dev": "concurrently -n api,web -c blue,green \"npm run dev -w apps/api\" \"npm run dev -w apps/web\"",
+    "start": "npm run build -w apps/web && concurrently -n api,web -c blue,green \"npm run start -w apps/api\" \"npm run start -w apps/web\"",
+    "test": "npm test -w apps/api",
+    "typecheck": "npm run typecheck -w apps/api && npm run typecheck -w apps/web"
+  },
+  "devDependencies": { "concurrently": "^9.1.0" }
+}
