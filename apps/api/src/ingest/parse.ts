@@ -17,7 +17,8 @@ export function sniff(filename: string, buf: Buffer): Kind | null {
 }
 
 export async function parsePdf(buf: Buffer, maxPages: number): Promise<ParsedDoc> {
-  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  // @ts-ignore pdfjs legacy build ships without a typed entry on some versions
+  const pdfjs: any = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = pdfjs.getDocument({ data: new Uint8Array(buf), isEvalSupported: false, useSystemFonts: true, disableFontFace: true, verbosity: 0 });
   let pdf;
   try { pdf = await task.promise; }

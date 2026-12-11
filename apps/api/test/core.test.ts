@@ -144,3 +144,16 @@ test('ftsQuery strips operators and stopwords', () => {
   assert.equal(ftsQuery('what is the "notice" period? NEAR(x) *'), '"notice" OR "period" OR "near"');
   assert.equal(ftsQuery('the of and'), null);
 });
+
+test('worker-thread parse path works and enforces its timeout', async () => {
+  const { parseIsolated } = await import('../src/ingest/pipeline.ts');
+  config.parseInWorker = true;
+  try {
+    const d = await parseIsolated('text', Buffer.from('# Title\n\nHello world paragraph.\n\n| a | b |\n| 1 | 2 |'));
+    assert.equal(d.pages[0].blocks.length, 3);
+    assert.equal(d.pages[0].blocks[2].kind, 'table');
+    const old = config.parseTimeoutMs; config.parseTimeoutMs = 1;
+    await assert.rejects(() => parseIsolated('text', Buffer.alloc(2_000_000, 'a ')), /too long|could not|too complex/);
+    config.parseTimeoutMs = old;
+  } finally { config.parseInWorker = false; }
+});
