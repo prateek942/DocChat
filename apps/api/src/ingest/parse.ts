@@ -37,6 +37,7 @@ export async function parsePdf(buf: Buffer, maxPages: number): Promise<ParsedDoc
     const blocks = itemsToBlocks(items);
     if (blocks.reduce((n, b) => n + b.text.length, 0) < 15) empty.push(p);
     pages.push({ page: p, blocks });
+    page.cleanup();
   }
   const warnings: string[] = [];
   if (empty.length === pages.length) throw new Error('No readable text found. This looks like a scanned document; OCR is not supported yet.');

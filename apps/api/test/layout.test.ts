@@ -43,3 +43,28 @@ test('long text is split with bounded size; table header repeats', () => {
   assert.ok(tabs.every((c) => c.text.startsWith('| A | B | C |')));
   assert.equal(tabs.flatMap((c) => c.text.split('\n').slice(2)).length, 120);
 });
+
+test('wrapped cell stays in table row and right-aligned numbers keep column alignment', () => {
+  const items: Item[] = [
+    it('Item', 50, 700), it('Amount', 200, 700), it('Notes', 320, 700),
+    it('Alpha', 50, 685), it('$10', 250, 685), it('First line', 320, 685),
+    it('continues', 320, 673),
+    it('Beta', 50, 658), it('$200', 245, 658),
+  ];
+  const blocks = itemsToBlocks(items);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].kind, 'table');
+  const rows = blocks[0].text.split('\n');
+  assert.equal(rows[2], '| Alpha | $10 | First line continues |');
+  assert.equal(rows[3], '| Beta | $200 |  |');
+});
+
+test('chunkPages starts a new chunk when heading changes', () => {
+  const chunks = chunkPages([{ page: 1, blocks: [
+    { kind: 'text', heading: 'One', text: 'First section text.' },
+    { kind: 'text', heading: 'Two', text: 'Second section text.' },
+  ] }]);
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0].heading, 'One');
+  assert.equal(chunks[1].heading, 'Two');
+});

@@ -11,7 +11,10 @@ export default function DocsPanel({ selected, setSelected, onChanged }: Props) {
   const fileRef = useRef<HTMLInputElement>(null);
   const versionFor = useRef<string | null>(null);
 
-  const load = useCallback(async () => { try { setDocs((await api<{ documents: Doc[] }>('/api/documents')).documents); } catch { /* signed out */ } }, []);
+  const load = useCallback(async () => {
+    try { setDocs((await api<{ documents: Doc[] }>('/api/documents')).documents); }
+    catch (e) { if (!(e instanceof ApiError && e.status === 401)) setMsg((e as Error).message); }
+  }, []);
   useEffect(() => { void load(); }, [load]);
   const busy = docs.some((d) => d.versions.some((v) => v.status === 'processing'));
   useEffect(() => { if (!busy) return; const t = setInterval(load, 2000); return () => clearInterval(t); }, [busy, load]);
@@ -41,7 +44,7 @@ export default function DocsPanel({ selected, setSelected, onChanged }: Props) {
       <div className="p-4 border-b space-y-2">
         <h2 className="font-semibold">Documents</h2>
         <button onClick={() => { versionFor.current = null; fileRef.current?.click(); }} className="w-full border border-dashed rounded-md py-3 text-sm text-slate-600 hover:bg-slate-50"
-          onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); onPick(e.dataTransfer.files[0]); }}>
+          onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); versionFor.current = null; onPick(e.dataTransfer.files[0]); }}>
           Drop a file or click to upload<br /><span className="text-xs text-slate-400">PDF, DOCX, TXT, MD</span>
         </button>
         <input ref={fileRef} type="file" hidden accept=".pdf,.docx,.txt,.md" onChange={(e) => { onPick(e.target.files?.[0]); e.target.value = ''; }} />
@@ -70,11 +73,11 @@ export default function DocsPanel({ selected, setSelected, onChanged }: Props) {
                   <p className="font-medium truncate" title={d.name}>{d.name}</p>
                   <p className="text-xs text-slate-500">
                     {cur ? `Version ${cur.version_no} · ${cur.pages ?? '?'} ${cur.pages === 1 ? 'section' : 'pages'}` : 'Not searchable'}
-                    {latest.status === 'processing' && ' · processing…'}
+                    {latest?.status === 'processing' && ' · processing…'}
                   </p>
                 </div>
               </div>
-              {latest.status === 'failed' && <p className="text-xs text-red-600">Version {latest.version_no} failed: {latest.error}</p>}
+              {latest?.status === 'failed' && <p className="text-xs text-red-600">Version {latest.version_no} failed: {latest.error}</p>}
               {(cur?.warnings ?? []).map((w, i) => <p key={i} className="text-xs text-amber-700">⚠ {w}</p>)}
               <div className="flex gap-3 text-xs">
                 <button className="underline text-slate-600" onClick={() => { versionFor.current = d.id; fileRef.current?.click(); }}>Upload new version</button>

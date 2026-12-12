@@ -41,7 +41,7 @@ export function buildLines(items: Item[]): Line[] {
   });
 }
 
-// Column ranges = union of cell x-intervals across the rows of a table run.
+// Column ranges = union of cell x-intervals, merging small alignment gaps (e.g. left header + right-aligned numbers).
 function columnRanges(rows: Line[]): Array<[number, number]> {
   const iv = rows.flatMap((r) => r.cells.map((c) => [c.x, c.x2] as [number, number])).sort((a, b) => a[0] - b[0]);
   const cols: Array<[number, number]> = [];
@@ -50,24 +50,51 @@ function columnRanges(rows: Line[]): Array<[number, number]> {
     if (last && a <= last[1]) last[1] = Math.max(last[1], b);
     else cols.push([a, b]);
   }
+  const maxCells = Math.max(0, ...rows.map((r) => r.cells.length));
+  const inCol = (c: Cell, [a, b]: [number, number]) => { const m = (c.x + c.x2) / 2; return m >= a && m <= b; };
+  while (cols.length > maxCells && cols.length > 2) {
+    const gaps = cols.slice(1).map((c, k) => c[0] - cols[k][1]);
+    const medGap = median(gaps);
+    let best = -1;
+    for (let k = 0; k < gaps.length; k++) {
+      if (gaps[k] > medGap * 0.5) continue;
+      if (rows.some((r) => r.cells.some((c) => inCol(c, cols[k])) && r.cells.some((c) => inCol(c, cols[k + 1])))) continue;
+      if (best < 0 || gaps[k] < gaps[best]) best = k;
+    }
+    if (best < 0) break;
+    cols.splice(best, 2, [cols[best][0], Math.max(cols[best][1], cols[best + 1][1])]);
+  }
   return cols;
 }
 
 function renderTable(rows: Line[]): string {
   const cols = columnRanges(rows);
   const maxCells = Math.max(...rows.map((r) => r.cells.length));
+  const colIdx = (c: Cell) => {
+    const mid = (c.x + c.x2) / 2;
+    const hit = cols.findIndex(([a, b]) => mid >= a && mid <= b);
+    if (hit >= 0) return hit;
+    let best = 0;
+    for (let k = 1; k < cols.length; k++)
+      if (Math.abs((cols[k][0] + cols[k][1]) / 2 - mid) < Math.abs((cols[best][0] + cols[best][1]) / 2 - mid)) best = k;
+    return best;
+  };
   let grid: string[][];
   if (cols.length >= 2 && cols.length <= maxCells + 2) {
-    grid = rows.map((r) => {
+    grid = [];
+    for (const r of rows) {
+      if (r.cells.length === 1 && grid.length) {
+        const idx = colIdx(r.cells[0]);
+        grid[grid.length - 1][idx] = grid[grid.length - 1][idx] ? `${grid[grid.length - 1][idx]} ${r.cells[0].text}` : r.cells[0].text;
+        continue;
+      }
       const out = Array<string>(cols.length).fill('');
       for (const c of r.cells) {
-        const mid = (c.x + c.x2) / 2;
-        let idx = cols.findIndex(([a, b]) => mid >= a && mid <= b);
-        if (idx < 0) idx = 0;
+        const idx = colIdx(c);
         out[idx] = out[idx] ? `${out[idx]} ${c.text}` : c.text;
       }
-      return out;
-    });
+      grid.push(out);
+    }
   } else grid = rows.map((r) => r.cells.map((c) => c.text)); // fallback: unaligned
   const w = Math.max(...grid.map((g) => g.length));
   const fmt = (g: string[]) => `| ${[...g, ...Array(w - g.length).fill('')].map((s) => s.replace(/\|/g, '/')).join(' | ')} |`;
@@ -88,8 +115,16 @@ export function itemsToBlocks(items: Item[]): Block[] {
   while (i < lines.length) {
     if (lines[i].cells.length >= 2) {
       let j = i;
-      while (j < lines.length && lines[j].cells.length >= 2) j++;
-      if (j - i >= 2) {
+      while (j < lines.length) {
+        if (lines[j].cells.length >= 2) { j++; continue; }
+        const gapOk = j > i && lines[j - 1].y - lines[j].y <= spacing * 1.4;
+        const nextMulti = lines[j + 1]?.cells.length >= 2;
+        const c = lines[j].cells[0];
+        const overlaps = columnRanges(lines.slice(i, j)).filter(([a, b]) => c.x <= b && c.x2 >= a).length;
+        if (gapOk && nextMulti && overlaps <= 1) { j++; continue; }
+        break;
+      }
+      if (lines.slice(i, j).filter((l) => l.cells.length >= 2).length >= 2) {
         flush();
         blocks.push({ kind: 'table', text: renderTable(lines.slice(i, j)) });
         i = j;

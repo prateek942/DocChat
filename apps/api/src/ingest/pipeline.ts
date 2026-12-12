@@ -1,5 +1,6 @@
-import { Worker } from 'node:worker_threads';
+import { fork } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { config } from '../config.ts';
 import { tx, checkpoint, type DB } from '../db.ts';
 import { getEmbedder } from '../embed.ts';
@@ -9,17 +10,19 @@ import { parseAny, type Kind } from './parse.ts';
 import { scanText } from './scan.ts';
 import type { ParsedDoc } from './types.ts';
 
-/** Parse in a worker thread with a hard timeout, so a hostile or huge file cannot hang or OOM the API. */
+/** Parse in an isolated child process with a hard timeout, so a hostile or huge file cannot hang or OOM the API. */
 export function parseIsolated(kind: Kind, buf: Buffer): Promise<ParsedDoc> {
   if (!config.parseInWorker) return parseAny(kind, buf, config.maxPages);
   return new Promise((resolve, reject) => {
-    const w = new Worker(new URL('./parseWorker.ts', import.meta.url), {
-      workerData: { kind, buf: new Uint8Array(buf), maxPages: config.maxPages },
-      resourceLimits: { maxOldGenerationSizeMb: 1024 },
-    });
-    const timer = setTimeout(() => { void w.terminate(); reject(new Error('Processing took too long and was stopped.')); }, config.parseTimeoutMs);
-    w.once('message', (m) => { clearTimeout(timer); void w.terminate(); m.ok ? resolve(m.doc) : reject(new Error(m.error)); });
-    w.once('error', (e) => { clearTimeout(timer); reject(new Error(/memory/i.test(String(e)) ? 'The file is too complex to process.' : 'The file could not be processed.')); });
+    const execArgv = [...process.execArgv.filter((a) => !a.startsWith('--max-old-space-size')), '--max-old-space-size=1024'];
+    const child = fork(fileURLToPath(new URL('./parseWorker.ts', import.meta.url)), [], { serialization: 'advanced', execArgv });
+    let done = false;
+    const finish = (fn: () => void) => { if (done) return; done = true; clearTimeout(timer); fn(); };
+    const timer = setTimeout(() => { child.kill('SIGKILL'); finish(() => reject(new Error('Processing took too long and was stopped.'))); }, config.parseTimeoutMs);
+    child.once('message', (m: any) => finish(() => m?.ok ? resolve(m.doc) : reject(new Error(m?.error || 'The file could not be processed.'))));
+    child.once('error', (e) => finish(() => reject(new Error(/memory/i.test(String(e)) ? 'The file is too complex to process.' : 'The file could not be processed.'))));
+    child.once('exit', (code) => { if (code !== 0) finish(() => reject(new Error('The file could not be processed.'))); });
+    child.send({ kind, buf: new Uint8Array(buf), maxPages: config.maxPages });
   });
 }
 
@@ -29,6 +32,7 @@ export function enqueueIngest(job: () => Promise<void>) { chain = chain.then(job
 
 export async function ingestVersion(db: DB, a: { userId: string; documentId: string; versionId: string; docName: string; kind: Kind; buf: Buffer }) {
   try {
+    console.log('[ingest] start', a.versionId, a.docName);
     const parsed = await parseIsolated(a.kind, a.buf);
     const warnings = [...parsed.warnings];
     for (const p of parsed.pages) for (const b of p.blocks) warnings.push(...scanText(b.text, p.page));
@@ -62,6 +66,7 @@ export async function ingestVersion(db: DB, a: { userId: string; documentId: str
         .run(JSON.stringify([...new Set(warnings)].slice(0, 20)), parsed.pages.length, chunks.length, a.versionId);
     });
     if (db.prepare('SELECT 1 FROM versions WHERE document_id=? AND id!=?').get(a.documentId, a.versionId)) checkpoint(db);
+    console.log('[ingest] ready', a.versionId, `${chunks.length} chunks`);
   } catch (e) {
     const msg = (e as Error).message || 'Processing failed.';
     db.prepare(`UPDATE versions SET status='failed', error=? WHERE id=?`).run(msg.slice(0, 300), a.versionId);

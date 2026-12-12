@@ -5,8 +5,12 @@ import { createApp } from './app.ts';
 import { makeLLM } from './llm.ts';
 import { getEmbedder } from './embed.ts';
 
-if (config.llmProvider === 'anthropic' && !process.env.ANTHROPIC_API_KEY) {
-  console.error('ANTHROPIC_API_KEY is not set. Put it in apps/api/.env (see .env.example), or run with LLM_PROVIDER=mock for a keyless demo.');
+const missingKey =
+  (config.llmProvider === 'anthropic' && !process.env.ANTHROPIC_API_KEY && 'ANTHROPIC_API_KEY') ||
+  (config.llmProvider === 'openrouter' && !(process.env.OPENROUTER_API_KEY || process.env.OPENAI_API_KEY) && 'OPENROUTER_API_KEY') ||
+  (config.llmProvider === 'openai' && !process.env.OPENAI_API_KEY && 'OPENAI_API_KEY');
+if (missingKey) {
+  console.error(`${missingKey} is not set. Put it in apps/api/.env (see .env.example), or run with LLM_PROVIDER=mock for a keyless demo.`);
   process.exit(1);
 }
 const db = openDb(join(config.dataDir, 'app.db'));

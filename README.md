@@ -2,7 +2,7 @@
 
 Sign up, upload PDF / DOCX / TXT / MD, ask questions. Every answer is built from your documents only, cites the exact passage (document, version, page), and says "I don't know" when the documents don't contain the answer.
 
-> **Verification status (read first).** Written in a sandbox that could not reach npm. The retrieval, chunking, table extraction, citation verification, versioning and deletion logic **was run and tested** (12 passing tests). The Express routes, Next.js UI, real PDF/DOCX parsing (`pdfjs-dist`, `mammoth`), the Anthropic call and the local embedding model **have never been executed**. See [Known risks of this code](#known-issues-and-fixes) for the likely failures and fixes.
+> **Verification status.** `npm install`, `npm run typecheck`, `npm run build -w apps/web`, and all 16 tests in `npm test` (including Express HTTP route, auth, upload, chat, delete, and layout/table tests) **pass**. `tsx` worker execution and `pdfjs-dist` / `mammoth` module imports were verified, while real multi-page PDF/DOCX files, the live Anthropic call, and downloading the local `bge-small` embedding model have **not** been run against external files/network yet.
 
 ## Run it
 
@@ -10,7 +10,7 @@ Requires **Node ≥ 22.13** (uses the built-in `node:sqlite`; no native modules 
 
 ```bash
 npm install
-cp .env.example apps/api/.env      # then set ANTHROPIC_API_KEY
+cp .env.example apps/api/.env      # set ANTHROPIC_API_KEY, OPENROUTER_API_KEY, or OPENAI_API_KEY
 npm run dev                        # web http://localhost:3000, api http://localhost:4000
 ```
 Production-style: `npm start` (builds the web app, runs both). Tests: `npm test`.
@@ -22,7 +22,7 @@ Production-style: `npm start` (builds the web app, runs both). Tests: `npm test`
 ## How it works
 
 ```
-upload → sniff type (magic bytes) → parse in worker thread (timeout, memory cap)
+upload → sniff type (magic bytes) → parse in isolated child process (timeout, memory cap)
        → PDF: positioned text → lines → paragraphs + markdown tables (layout.ts)
        → chunk (≈1000 chars, tables kept whole, header row repeated on split)
        → embed + FTS5 index → atomically swap in as the document's current version
@@ -63,13 +63,13 @@ OCR for scanned PDFs (heavy; reported clearly instead) · email verification and
 1. **Plausible-but-wrong answers.** A real quote can be misread or applied to the wrong entity. Mitigation is citations + abstention, but users must still check high-stakes answers.
 2. **Silent table errors.** A misaligned column yields a confident wrong number with a real-looking citation. Highest-risk area for contracts/finance docs.
 3. **Prompt injection from uploaded documents.** Mitigated, not solved. Impact is limited because the model has no tools and the output can only be text shown to the same user.
-4. **Third-party data flow.** Passages go to Anthropic (and Voyage if enabled). Must be disclosed; "nobody else sees it" is not literally true without that disclosure.
+4. **Third-party data flow.** Passages go to the configured LLM provider (Anthropic, OpenRouter, or OpenAI; plus Voyage if enabled). Must be disclosed; "nobody else sees it" is not literally true without that disclosure.
 5. **Deletion guarantees stop at our boundary** (provider logs, backups, disk snapshots).
 6. **Scale/ops:** single-node SQLite, in-process queue, no email verification, account enumeration on signup.
 
 ## Tests
 
-`npm test` (Node's built-in runner, no extra deps). Covers: table extraction and column alignment, chunk size limits and table header repetition, tenant isolation, grounded answer and abstention, hallucinated-quote rejection, version replacement and failed-version rollback, deletion (rows, FTS, chat turns, raw file bytes), dense retrieval scoping, FTS query sanitising, worker parse + timeout. **Not covered:** HTTP routes, UI, real PDFs/DOCX, live LLM, local embeddings.
+`npm test` (Node's built-in runner, no extra deps). Covers: table extraction, wrapped cells and column alignment, chunk size limits, heading splits and table header repetition, tenant isolation, grounded answer and abstention, hallucinated-quote rejection, version replacement and failed-version rollback, deletion (rows, FTS, chat turns, mid-flight delete guard, raw file bytes), dense retrieval scoping, FTS query sanitising, worker parse + timeout, and Express HTTP route smoke tests (signup, origin/CSRF guard, upload, chat, delete). **Not covered:** interactive browser UI, real PDFs/DOCX files, live Anthropic API, local `bge-small` model download.
 
 ## Known issues and fixes
 
@@ -79,10 +79,10 @@ Everything below is a place this code may break on first run. In rough order of 
 |---|---|---|---|
 | 1 | `npm install` fails or a version doesn't exist | Version ranges were written without registry access | Loosen in `apps/*/package.json` (e.g. `npm i @anthropic-ai/sdk@latest -w apps/api`), re-run. |
 | 2 | `ERR_UNKNOWN_BUILTIN_MODULE: node:sqlite` or flag error | Node < 22.13 | Upgrade Node (`nvm install 22`). The "SQLite is an experimental feature" warning is harmless. |
-| 3 | API exits: `ANTHROPIC_API_KEY is not set` | No key in `apps/api/.env` | Add it, or `LLM_PROVIDER=mock`. |
+| 3 | API exits: `*_API_KEY is not set` | No key in `apps/api/.env` | Set `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, or `LLM_PROVIDER=mock`. |
 | 4 | Browser shows `Bad origin` (403) or CORS errors | Opened `127.0.0.1:3000`, or non-default ports/hosts | Open `http://localhost:3000`. Otherwise set `APP_ORIGIN` (api) and `NEXT_PUBLIC_API_URL` (web) to match. |
 | 5 | Sign-in succeeds, next request 401 | Cookie not stored: web and API on different *sites*, or `COOKIE_SECURE=true` over http | Serve both under one registrable domain, or put a reverse proxy in front on one origin. Leave `COOKIE_SECURE` unset locally. |
-| 6 | Upload stays "failed": `Unknown file extension ".ts"` / worker error | `tsx` loader not inherited by the worker thread | `PARSE_IN_WORKER=false` (loses timeout isolation), or run the API with `node --import tsx src/index.ts`. |
+| 6 | Upload stays "failed": `Unknown file extension ".ts"` / worker error | Child parser process couldn't strip `.ts` on older Node | Upgrade to Node ≥ 22.18, or set `PARSE_IN_WORKER=false` (loses timeout isolation). |
 | 7 | PDF upload fails: module/entry error from `pdfjs-dist` | Different major version layout | Keep `pdfjs-dist@4`. In `ingest/parse.ts` the import is `pdfjs-dist/legacy/build/pdf.mjs`; adjust if your version differs. Warnings about `DOMMatrix`/canvas/standard fonts are harmless for text extraction. |
 | 8 | Embedding model never loads; log says falling back to keyword-only | No access to huggingface.co | Allow it, or `EMBEDDINGS=voyage` + key, or accept keyword-only (`none`). Documents ingested keyword-only get no vectors later; re-upload after fixing. |
 | 9 | Many answers "couldn't verify" though the info is present | Model paraphrased the quote, or PDF text has odd spacing/hyphenation | Check API log; loosen `norm()` in `answer.ts` (e.g. strip all non-alphanumerics before comparing); lower temperature is already 0. |

@@ -157,3 +157,103 @@ test('worker-thread parse path works and enforces its timeout', async () => {
     config.parseTimeoutMs = old;
   } finally { config.parseInWorker = false; }
 });
+
+test('mid-flight document delete prevents saving deleted passage in chat history', async () => {
+  const db = openDb(':memory:'); const u = mkUser(db); const c = conv(db, u);
+  const { documentId } = await upload(db, u, 'temp.txt', 'Secret project codename is NARWHAL42 for Q3 launch.');
+  const base = mockLLM();
+  const slowLLM = {
+    condense: base.condense,
+    async answer(sys: string, user: string) {
+      deleteDocument(db, u, documentId);
+      return base.answer(sys, user);
+    },
+  };
+  const r = await ask(db, slowLLM, null, { userId: u, conversationId: c, question: 'What is the secret project codename?' });
+  assert.equal(r.answer.abstained, true);
+  assert.equal((db.prepare('SELECT COUNT(*) c FROM message_docs').get() as any).c, 0);
+  const rows = db.prepare('SELECT content, payload FROM messages WHERE conversation_id = ?').all(c) as Array<{ content: string; payload: string | null }>;
+  assert.ok(rows.every((row) => !row.content.includes('NARWHAL42') && !(row.payload ?? '').includes('NARWHAL42')));
+});
+
+test('HTTP routes enforce origin/auth and support signup, upload, chat, delete', async () => {
+  const { createApp } = await import('../src/app.ts');
+  const db = openDb(':memory:');
+  const server = createApp(db, mockLLM()).listen(0, '127.0.0.1');
+  await new Promise<void>((res, rej) => { server.once('listening', () => res()); server.once('error', rej); });
+  try {
+    const port = (server.address() as any).port;
+    const base = `http://127.0.0.1:${port}`;
+    const origin = config.appOrigin;
+    // Bad origin rejected on state-changing routes
+    const bad = await fetch(`${base}/api/auth/signup`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    assert.equal(bad.status, 403);
+    // Signup trims email whitespace and sets cookie
+    const s = await fetch(`${base}/api/auth/signup`, {
+      method: 'POST', headers: { 'content-type': 'application/json', origin },
+      body: JSON.stringify({ email: '  alice@example.com ', password: 'correct-horse-battery' }),
+    });
+    assert.equal(s.status, 201);
+    const cookie = s.headers.get('set-cookie')!.split(';')[0];
+    // Duplicate signup returns 409
+    const dup = await fetch(`${base}/api/auth/signup`, {
+      method: 'POST', headers: { 'content-type': 'application/json', origin },
+      body: JSON.stringify({ email: 'alice@example.com', password: 'correct-horse-battery' }),
+    });
+    assert.equal(dup.status, 409);
+    // Upload a txt file
+    const fd = new FormData();
+    fd.append('file', new Blob(['The annual deductible is 750 dollars for employees.'], { type: 'text/plain' }), 'benefits.txt');
+    const up = await fetch(`${base}/api/documents`, { method: 'POST', headers: { origin, cookie }, body: fd });
+    assert.equal(up.status, 202);
+    const { documentId } = await up.json() as any;
+    for (let i = 0; i < 20; i++) {
+      const docs = await (await fetch(`${base}/api/documents`, { headers: { cookie } })).json() as any;
+      if (docs.documents[0].versions[0].status === 'ready') break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    // Create conversation and ask
+    const convRes = await fetch(`${base}/api/conversations`, { method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' }, body: '{}' });
+    const { id: cid } = await convRes.json() as any;
+    const msgRes = await fetch(`${base}/api/conversations/${cid}/messages`, {
+      method: 'POST', headers: { origin, cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ question: 'What is the annual deductible?' }),
+    });
+    assert.equal(msgRes.status, 200);
+    const msg = await msgRes.json() as any;
+    assert.equal(msg.answer.abstained, false);
+    assert.match(msg.answer.claims[0].text, /750/);
+    // Delete document and verify conversation turn is cleared
+    const del = await fetch(`${base}/api/documents/${documentId}`, { method: 'DELETE', headers: { origin, cookie } });
+    assert.equal(del.status, 200);
+    const convAfter = await fetch(`${base}/api/conversations/${cid}`, { headers: { cookie } });
+    assert.equal(convAfter.status, 404);
+  } finally { server.close(); }
+});
+
+test('openaiCompatibleLLM handles tool calls and falls back to JSON content on 400', async () => {
+  const { openaiCompatibleLLM } = await import('../src/llm.ts');
+  let calls = 0;
+  const mockFetch = (async (_url: string, init: any) => {
+    calls++;
+    const body = JSON.parse(init.body);
+    if (calls === 1) {
+      return new Response(JSON.stringify({
+        choices: [{ message: { tool_calls: [{ function: { arguments: JSON.stringify({ answerable: true, claims: [{ text: 'Fee is $10.', support: [{ source: 'S1', quote: 'Fee is $10.' }] }] }) } }] } }],
+      }), { status: 200 });
+    }
+    if (calls === 2 && body.tool_choice) return new Response(JSON.stringify({ error: { code: 404, message: 'No endpoints support tool_choice' } }), { status: 200 });
+    if (calls === 3) {
+      return new Response(JSON.stringify({
+        choices: [{ message: { content: '<think>checking S1</think>\nHere is the result:\n```json\n{"answerable":true,"claims":[{"text":"Notice is 30 days.","support":[{"source":"S1","quote":"Notice is 30 days."}]}]}\n```' } }],
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'What is the notice period?' } }] }), { status: 200 });
+  }) as typeof fetch;
+  const llm = openaiCompatibleLLM({ apiKey: 'test', baseUrl: 'https://openrouter.ai/api/v1', model: 'openrouter/free', fetchFn: mockFetch });
+  const a1 = await llm.answer('sys', 'user');
+  assert.equal(a1.claims[0].text, 'Fee is $10.');
+  const a2 = await llm.answer('sys', 'user');
+  assert.equal(a2.claims[0].text, 'Notice is 30 days.');
+  assert.equal(await llm.condense('user: hi', 'notice?'), 'What is the notice period?');
+});

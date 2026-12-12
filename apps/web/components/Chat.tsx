@@ -49,7 +49,7 @@ export default function Chat({ selectedDocs, refreshKey, onSignOut }: { selected
 
   const loadConvs = useCallback(async () => setConvs((await api<{ conversations: Array<{ id: string; title: string }> }>('/api/conversations')).conversations), []);
   const loadConv = useCallback(async (id: string) => { setMsgs((await api<{ messages: Msg[] }>(`/api/conversations/${id}`)).messages); }, []);
-  useEffect(() => { void loadConvs(); }, [loadConvs, refreshKey]);
+  useEffect(() => { void loadConvs().catch(() => {}); }, [loadConvs, refreshKey]);
   useEffect(() => { if (cid) void loadConv(cid).catch(() => { setCid(null); setMsgs([]); }); }, [cid, loadConv, refreshKey]);
   useEffect(() => { end.current?.scrollIntoView({ behavior: 'smooth' }); }, [msgs, busy]);
 
@@ -58,11 +58,13 @@ export default function Chat({ selectedDocs, refreshKey, onSignOut }: { selected
     const question = q.trim(); if (!question || busy) return;
     setBusy(true); setErr(''); setQ('');
     try {
-      let id = cid;
-      if (!id) { id = (await api<{ id: string }>('/api/conversations', { method: 'POST', json: {} })).id; setCid(id); }
+      const isNew = !cid;
+      const id = cid ?? (await api<{ id: string }>('/api/conversations', { method: 'POST', json: {} })).id;
       setMsgs((m) => [...m, { id: 'tmp', role: 'user', content: question, answer: null }]);
       const a = await api<Msg>(`/api/conversations/${id}/messages`, { method: 'POST', json: { question, docIds: selectedDocs.length ? selectedDocs : undefined } });
-      setMsgs((m) => [...m, a]); void loadConvs();
+      setMsgs((m) => [...m, a]);
+      if (isNew) setCid(id);
+      void loadConvs().catch(() => {});
     } catch (x) { setErr((x as Error).message); setMsgs((m) => m.filter((x) => x.id !== 'tmp')); setQ(question); }
     finally { setBusy(false); }
   }

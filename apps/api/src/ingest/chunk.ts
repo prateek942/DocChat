@@ -8,7 +8,7 @@ export type Chunk = {
 const TARGET = 1000;  // chars; keeps chunks inside typical embedding-model windows
 const MAX = 1400;
 const OVERLAP = 150;
-const TABLE_MAX = 3000;
+const TABLE_MAX = 1500; // fits inside bge-small's 512-token window without truncation
 
 function splitLong(text: string): string[] {
   if (text.length <= MAX) return [text];
@@ -60,8 +60,9 @@ export function chunkPages(pages: ParsedPage[]): Chunk[] {
         continue;
       }
       for (const piece of splitLong(b.text)) {
-        if (buf && buf.text.length + piece.length + 2 > TARGET) flush();
-        if (!buf) buf = { text: piece, ps: pg.page, pe: pg.page, heading: b.heading ?? null };
+        const heading = b.heading ?? null;
+        if (buf && (buf.heading !== heading || buf.text.length + piece.length + 2 > TARGET)) flush();
+        if (!buf) buf = { text: piece, ps: pg.page, pe: pg.page, heading };
         else { buf.text += `\n\n${piece}`; buf.pe = pg.page; }
       }
     }

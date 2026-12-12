@@ -52,12 +52,15 @@ function voyage(): Embedder {
 }
 
 let cached: Promise<Embedder | null> | null = null;
-/** Returns null (keyword-only retrieval) if embeddings are disabled or fail to initialise. */
+/** Returns null (keyword-only retrieval) if embeddings are disabled, fail, or stall on download. */
 export function getEmbedder(): Promise<Embedder | null> {
   cached ??= (async () => {
     try {
       if (config.embeddings === 'none') return null;
-      return config.embeddings === 'voyage' ? voyage() : await local();
+      if (config.embeddings === 'voyage') return voyage();
+      let t: ReturnType<typeof setTimeout>;
+      const timeout = new Promise<never>((_, rej) => { t = setTimeout(() => rej(new Error('model load timed out')), 30_000); });
+      try { return await Promise.race([local(), timeout]); } finally { clearTimeout(t!); }
     } catch (e) {
       console.error('[embeddings] unavailable, falling back to keyword-only retrieval:', (e as Error).message);
       return null;

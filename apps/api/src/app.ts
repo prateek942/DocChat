@@ -18,6 +18,7 @@ const cleanName = (n: string) => n.replace(/[\u0000-\u001f\u007f<>"\\/]/g, '_').
 
 export function createApp(db: DB, llm: LLM) {
   const app = express();
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(helmet());
   app.use(express.json({ limit: '100kb' }));
@@ -47,11 +48,13 @@ export function createApp(db: DB, llm: LLM) {
   // ---- auth
   app.post('/api/auth/signup', authLimiter, (req, res) => {
     const { email, password } = req.body ?? {};
-    if (!validEmail(email)) return void res.status(400).json({ error: 'Enter a valid email.' });
+    const e = typeof email === 'string' ? email.trim().toLowerCase() : '';
+    if (!validEmail(e)) return void res.status(400).json({ error: 'Enter a valid email.' });
     if (!validPassword(password)) return void res.status(400).json({ error: 'Password must be 10–72 characters.' });
-    const e = email.trim().toLowerCase();
     if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(e)) return void res.status(409).json({ error: 'That email is already registered.' });
-    const id = createUser(db, e, password);
+    let id: string;
+    try { id = createUser(db, e, password); }
+    catch { return void res.status(409).json({ error: 'That email is already registered.' }); }
     startSession(db, res, id);
     res.status(201).json({ email: e });
   });
@@ -161,8 +164,10 @@ export function createApp(db: DB, llm: LLM) {
       if (conv.title === 'New chat') db.prepare('UPDATE conversations SET title = ? WHERE id = ? AND user_id = ?').run(q.slice(0, 60), conv.id, userId);
       res.json({ id: out.answerId, role: 'assistant', content: '', answer: { ...out.answer, citations: out.answer.citations.map((c) => ({ ...c, outdated: false })) } });
     } catch (e) {
-      console.error('[chat]', (e as Error).message);
-      res.status(502).json({ error: 'Could not get an answer right now. Please try again.' });
+      const m = (e as Error).message;
+      console.error('[chat]', m);
+      const hint = /\b401\b/.test(m) ? 'The AI API key was rejected.' : /\b429\b/.test(m) ? 'The AI provider is rate-limited right now. Please try again in a few seconds.' : 'Could not get an answer right now. Please try again.';
+      res.status(502).json({ error: hint });
     }
   });
 
